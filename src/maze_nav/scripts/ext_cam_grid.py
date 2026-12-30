@@ -25,10 +25,12 @@ import time
 import numpy as np
 import rclpy
 import requests
+from geometry_msgs.msg import Point
 from nav_msgs.msg import OccupancyGrid
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from visualization_msgs.msg import Marker
 
 try:
     from zeroconf import ServiceBrowser, Zeroconf
@@ -70,9 +72,10 @@ class Grid(Node):
         self.declare_parameter('frame_id', 'ext_cam_floor')
         self.declare_parameter('topic', '/ext_cam/grid')
         self.declare_parameter('resolution', 0.05)
-        # Поля вокруг многоугольника: костмапа, упёртая в самый край
-        # границы, не оставляет места даже под раздувание препятствий.
-        self.declare_parameter('margin_m', 1.0)
+        # Толщина стенки за краем площадки. Граница сама по себе — линия, а
+        # костмапу нужны занятые клетки: от них идёт раздувание. Хватит пары
+        # клеток, дальше всё равно неизвестность, куда планировщик не поедет.
+        self.declare_parameter('margin_m', 0.10)
         self.declare_parameter('retry_delay', 3.0)
         # Пока граница не обведена, опрашивать часто незачем.
         self.declare_parameter('boundary_poll', 10.0)
@@ -82,6 +85,9 @@ class Grid(Node):
                          durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.pub = self.create_publisher(
             OccupancyGrid, self.get_parameter('topic').value, qos)
+        # Та же граница линией, для глаз: заливка карты в RViz сливается с
+        # остальными слоями, а линия видна поверх всего.
+        self.walls_pub = self.create_publisher(Marker, '/ext_cam/walls', qos)
         self.published = None
         self.waiting_logged = False
         self.timer = self.create_timer(
@@ -163,9 +169,22 @@ class Grid(Node):
 
         self.published = points
         self.pub.publish(self.rasterize(points))
+        self.walls_pub.publish(self.outline(points))
         self.timer.cancel()
         self.get_logger().info(
             f'Карта границы опубликована, {len(points)} вершин.')
+
+    def outline(self, points):
+        marker = Marker()
+        marker.header.frame_id = self.get_parameter('frame_id').value
+        marker.header.stamp = self.get_clock().now().to_msg()
+        marker.ns = 'walls'
+        marker.type = Marker.LINE_STRIP
+        marker.pose.orientation.w = 1.0
+        marker.scale.x = 0.04
+        marker.color.r, marker.color.g, marker.color.b, marker.color.a = 1.0, 0.1, 0.1, 1.0
+        marker.points = [Point(x=x, y=y, z=0.02) for x, y in points + points[:1]]
+        return marker
 
     def rasterize(self, points):
         res = float(self.get_parameter('resolution').value)

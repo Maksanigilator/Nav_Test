@@ -929,13 +929,13 @@
        Наклон живёт отдельно, в camera_link, чтобы менять его одной
        константой, не трогая вынос. -->
   <link name="camera_mount_link">
-    <visual><origin xyz="-0.0150 0 0" rpy="0 1.570796 0"/>
-      <geometry><cylinder radius="0.012" length="0.03"/></geometry>
+    <visual><origin xyz="-0.0205 0 0" rpy="0 1.570796 0"/>
+      <geometry><cylinder radius="0.012" length="0.0411"/></geometry>
       <material name="hub"/></visual>
   </link>
   <joint name="camera_mount_joint" type="fixed">
     <parent link="base_link"/><child link="camera_mount_link"/>
-    <origin xyz="0.4405 0.0 0.5567"/>
+    <origin xyz="0.4516 0.0175 0.5567"/>
   </joint>
 
   <!-- D435, наклон 49° вниз -->
@@ -946,6 +946,18 @@
   <joint name="camera_joint" type="fixed">
     <parent link="camera_mount_link"/><child link="camera_link"/>
     <origin rpy="0 0.855211 0"/>
+  </joint>
+
+  <!-- Доска внешней камеры. Оси как у приложения камеры: начало в
+       центре напечатанной сетки, X вдоль рядов, Y к верху печати. -->
+  <link name="board_link">
+    <visual><origin xyz="0 0 -0.005"/>
+      <geometry><box size="0.18 0.18 0.01"/></geometry>
+      <material name="roller"/></visual>
+  </link>
+  <joint name="board_joint" type="fixed">
+    <parent link="base_footprint"/><child link="board_link"/>
+    <origin xyz="0.3006 -0.3103 0.6900" rpy="0 0 3.141593"/>
   </joint>
 
 

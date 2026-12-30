@@ -76,6 +76,25 @@ class SpeedParams(Substitution):
             bs['max_rotational_vel'] = float(n['wz_max'])
             bs['min_rotational_vel'] = min(float(bs['min_rotational_vel']),
                                            float(n['wz_max']))
+            # Здесь, а не в agro_nav2.yaml: этим файлом пользуется и симулятор.
+            #
+            # Карта со стенками от внешней камеры, см. ext_cam_map.py.
+            #
+            # КОНТУР РОБОТА ДЛЯ NAV2 — ПЯТНА КОНТАКТА КОЛЁС, А НЕ КУЗОВ. Граница
+            # отмечает край площадки, и за него нельзя выезжать колесом, а кузов
+            # может нависать. С контуром кузова робот не мог бы развернуться
+            # дальше 0.23 м от середины двухметровой площадки. Размер:
+            # оси колёс 0.3178 и 0.3554 м плюс 0.0237 м ролика под 45 градусов.
+            # Запас 5 см — это ошибка, с которой мы сейчас знаем позу.
+            #
+            # Цена: настоящее препятствие Nav2 пропустит под нависающий кузов.
+            # На площадке их нет, но при ином месте работы контур надо вернуть.
+            for costmap in ('global_costmap', 'local_costmap'):
+                params = out[costmap][costmap]['ros__parameters']
+                params['static_layer']['map_topic'] = '/map_bounded'
+                params['footprint'] = ('[[0.342, 0.379], [0.342, -0.379], '
+                                       '[-0.342, -0.379], [-0.342, 0.379]]')
+                params['footprint_padding'] = 0.05
         fd, path = tempfile.mkstemp(prefix=f'speeds_{self.part}_',
                                     suffix='.yaml')
         with os.fdopen(fd, 'w') as f:
@@ -527,6 +546,11 @@ def generate_launch_description():
                                       'computeCircumscribedCost:=fatal'
                                   }.items()),
         ])
+    # Без внешней камеры он просто передаёт карту дальше, поэтому условие одно:
+    # костмапы Nav2 всегда читают его выход.
+    map_bounds = Node(package='maze_nav', executable='ext_cam_map.py',
+                      name='ext_cam_map', output='screen',
+                      condition=IfCondition(LaunchConfiguration('nav2')))
 
     # Детектор обрыва: кромка платформы по глубине. На железе рельсов
     # может не быть вовсе — маску рельсов он берёт по желанию, и без неё
@@ -635,10 +659,9 @@ def generate_launch_description():
     # к нулю по построению, и мерить стало бы нечего.
     #
     # Точка отсчёта здесь base_footprint — та же, что у одометрии. Доска
-    # же стоит не в центре, и её смещение задаётся относительно того, на
-    # чём она закреплена (board_frame, по умолчанию корпус камеры):
-    # рулеткой от камеры мерить проще, а связь с центром робота узлы сами
-    # возьмут из его описания.
+    # же стоит не в центре, и её положение записано в описании робота, в
+    # кадре board_link. Аргументы board_x, board_y и board_yaw добавляются
+    # к нему и нужны только для пробы, без правки описания.
     ext_cam_on = IfCondition(LaunchConfiguration('ext_cam'))
     # ТИП ЗАДАЁТСЯ ЯВНО. Значение из командной строки — строка, и launch
     # угадывает её тип сам: "0.30" станет вещественным, а "180" — ЦЕЛЫМ.
@@ -730,7 +753,9 @@ def generate_launch_description():
                               description='живое плотное облако с камеры '
                                           'для просмотра в RViz; поток '
                                           'немалый, включать по нужде'),
-        DeclareLaunchArgument('force_2d', default_value='false',
+        # ВКЛЮЧЕНО ПО УМОЛЧАНИЮ: запуск без флага дал наклон карты 7 градусов
+        # за несколько минут езды, и пол начал размечаться препятствиями.
+        DeclareLaunchArgument('force_2d', default_value='true',
                               description='держать одометрию и карту в трёх '
                                           'степенях свободы: x, y, курс. '
                                           'Крен, тангаж и высота обнуляются — '
@@ -755,8 +780,8 @@ def generate_launch_description():
         DeclareLaunchArgument('ext_cam_url', default_value='',
                               description='адрес приложения камеры; '
                                           'пусто — поиск по mDNS'),
-        DeclareLaunchArgument('board_frame', default_value='camera_link',
-                              description='на чём закреплена доска ArUco'),
+        DeclareLaunchArgument('board_frame', default_value='board_link',
+                              description='кадр доски ArUco из описания робота'),
         DeclareLaunchArgument('board_x', default_value='0.0',
                               description='доска вперёд от board_frame, м'),
         DeclareLaunchArgument('board_y', default_value='0.0',
@@ -767,6 +792,6 @@ def generate_launch_description():
         rsp, camera, zed, madgwick, odom_imu, odom_plain,
         rail_server,
         stage1,
-        slam_plain, slam_edge, dropoff, nav2, sign, rviz,
+        slam_plain, slam_edge, dropoff, nav2, map_bounds, sign, rviz,
         *ext_cam_nodes,
     ])

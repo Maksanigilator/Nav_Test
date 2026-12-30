@@ -18,12 +18,22 @@
 Точки прореживаются по пройденному расстоянию и повороту: RViz на
 программном рендеринге не любит длинные ломаные, а для глаза сто точек
 на метр ничем не лучше десяти.
+
+Те же две позы отдаются и числами:
+
+/ext_cam/divergence    — расхождение камера минус SLAM, на каждый кадр камеры;
+/ext_cam/goal_distance — остаток до цели Nav2 по SLAM и по камере, с частотой
+                         rate, как только появилась цель.
+
+Время не сведено: берётся последняя поза от каждого источника. На стоящем
+роботе числа верны, на ходу разница времени добавляет ошибку вдоль пути.
 """
 import math
 import sys
 
 import rclpy
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from maze_nav_interfaces.msg import GoalDistance, PoseDivergence
 from nav_msgs.msg import Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -45,6 +55,12 @@ def invert(a):
 def yaw_of(q):
     return math.atan2(2*(q.w*q.z + q.x*q.y),
                       1 - 2*(q.y*q.y + q.z*q.z))
+
+
+def difference(a, b):
+    """a минус b: сдвиг в метрах по осям родителя и курс в радианах."""
+    return (a[0]-b[0], a[1]-b[1],
+            math.atan2(math.sin(a[2]-b[2]), math.cos(a[2]-b[2])))
 
 
 class Track:
@@ -92,11 +108,8 @@ class Tracks(Node):
         self.declare_parameter('map_frame', 'map')
         self.declare_parameter('base_frame', 'base_footprint')
         self.declare_parameter('floor_frame', 'ext_cam_floor')
-        # Смещение задаётся относительно ТОГО, НА ЧЁМ доска закреплена
-        # (по умолчанию корпус камеры), а не относительно точки отсчёта
-        # робота: мерить рулеткой от камеры проще, чем от середины шасси.
-        # Связь между ними берётся из описания робота через TF.
-        self.declare_parameter('board_frame', 'camera_link')
+        # Кадр доски из описания робота; связь с base_frame берётся через TF.
+        self.declare_parameter('board_frame', 'board_link')
         self.declare_parameter('board_x', 0.0)
         self.declare_parameter('board_y', 0.0)
         self.declare_parameter('board_yaw', 0.0)
@@ -105,6 +118,9 @@ class Tracks(Node):
         self.declare_parameter('min_turn_deg', 2.0)
         self.declare_parameter('max_points', 4000)
         self.declare_parameter('report_period', 5.0)
+        # Старше этого поза камеры считается потерянной: робот вышел из кадра,
+        # и последнее значение уже ничего не говорит о том, где он сейчас.
+        self.declare_parameter('camera_max_age', 1.0)
 
         step = float(self.get_parameter('min_step_m').value)
         turn = float(self.get_parameter('min_turn_deg').value)
@@ -112,12 +128,18 @@ class Tracks(Node):
         frame = self.get_parameter('map_frame').value
         self.odom = Track(self, '/track/odom', frame, step, turn, limit)
         self.camera = Track(self, '/track/ext_cam', frame, step, turn, limit)
+        self.divergence_pub = self.create_publisher(
+            PoseDivergence, '/ext_cam/divergence', 10)
+        self.goal_pub = self.create_publisher(
+            GoalDistance, '/ext_cam/goal_distance', 10)
 
         self.buffer = Buffer()
         self.listener = TransformListener(self.buffer, self)
         self.anchor = None
         self.last_odom = None
         self.last_camera = None
+        self.last_camera_time = None
+        self.goal = None
         self.anchor_logged = False
 
         self.board = None
@@ -129,6 +151,9 @@ class Tracks(Node):
 
         self.create_subscription(PoseWithCovarianceStamped,
                                  '/ext_cam/pose', self.on_camera, 10)
+        # Цель берётся из маршрута, а не из /goal_pose: туда попадает только
+        # цель из RViz, а цель через действие, как у rail_approach, нет.
+        self.create_subscription(Path, '/plan', self.on_plan, 10)
         self.create_timer(1.0/float(self.get_parameter('rate').value),
                           self.on_tick)
         self.create_timer(float(self.get_parameter('report_period').value),
@@ -166,7 +191,60 @@ class Tracks(Node):
         if pose is None:
             return
         self.last_odom = pose
-        self.odom.add(pose, self.get_clock().now().to_msg())
+        stamp = self.get_clock().now().to_msg()
+        self.odom.add(pose, stamp)
+        self.publish_goal_distance(stamp)
+
+    def on_plan(self, msg):
+        map_frame = self.get_parameter('map_frame').value
+        if not msg.poses or msg.header.frame_id != map_frame:
+            return
+        last = msg.poses[-1].pose
+        self.goal = (last.position.x, last.position.y,
+                     yaw_of(last.orientation))
+
+    def fresh_camera(self):
+        """Поза центра робота по камере, если она не устарела, иначе None."""
+        if self.last_camera_time is None:
+            return None
+        age = (self.get_clock().now() - self.last_camera_time).nanoseconds/1e9
+        if age > float(self.get_parameter('camera_max_age').value):
+            return None
+        return self.last_camera
+
+    def publish_goal_distance(self, stamp):
+        if self.goal is None:
+            return
+        out = GoalDistance()
+        out.header.stamp = stamp
+        out.header.frame_id = self.get_parameter('map_frame').value
+        out.goal_x_m, out.goal_y_m = self.goal[0], self.goal[1]
+        out.goal_yaw_deg = math.degrees(self.goal[2])
+
+        dx, dy, dyaw = difference(self.goal, self.last_odom)
+        out.slam_m = math.hypot(dx, dy)
+        out.slam_yaw_deg = math.degrees(dyaw)
+
+        out.ext_cam_m = out.ext_cam_yaw_deg = math.nan
+        camera = self.fresh_camera()
+        if camera is not None:
+            dx, dy, dyaw = difference(self.goal, camera)
+            out.ext_cam_m = math.hypot(dx, dy)
+            out.ext_cam_yaw_deg = math.degrees(dyaw)
+        self.goal_pub.publish(out)
+
+    def publish_divergence(self):
+        if self.last_odom is None:
+            return
+        dx, dy, dyaw = difference(self.last_camera, self.last_odom)
+        out = PoseDivergence()
+        # Часы этой машины, а не метка кадра: та идёт по часам машины камеры.
+        out.header.stamp = self.get_clock().now().to_msg()
+        out.header.frame_id = self.get_parameter('map_frame').value
+        out.distance_m = math.hypot(dx, dy)
+        out.dx_m, out.dy_m = dx, dy
+        out.dyaw_deg = math.degrees(dyaw)
+        self.divergence_pub.publish(out)
 
     def on_camera(self, msg):
         # Привязка статическая, но появляется не сразу — ext_cam_anchor
@@ -191,15 +269,15 @@ class Tracks(Node):
         board_in_map = compose(self.anchor, board_in_floor)
         base_in_map = compose(board_in_map, invert(board_in_base))
         self.last_camera = base_in_map
+        self.last_camera_time = self.get_clock().now()
         self.camera.add(base_in_map, msg.header.stamp)
+        self.publish_divergence()
 
     def report(self):
-        if self.last_odom is None or self.last_camera is None:
+        camera = self.fresh_camera()
+        if self.last_odom is None or camera is None:
             return
-        dx = self.last_camera[0] - self.last_odom[0]
-        dy = self.last_camera[1] - self.last_odom[1]
-        dyaw = math.atan2(math.sin(self.last_camera[2]-self.last_odom[2]),
-                          math.cos(self.last_camera[2]-self.last_odom[2]))
+        dx, dy, dyaw = difference(camera, self.last_odom)
         self.get_logger().info(
             f'Расхождение камера−одометрия: {math.hypot(dx, dy)*100:6.1f} см '
             f'(dx {dx*100:+.1f}, dy {dy*100:+.1f}), '

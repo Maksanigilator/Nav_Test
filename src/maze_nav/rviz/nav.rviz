@@ -33,7 +33,7 @@ Visualization Manager:
       Marker Scale: 0.4
     - Class: rviz_default_plugins/Map
       Name: Карта занятости
-      Enabled: true
+      Enabled: false
       Topic:
         Value: /map
         Depth: 1
@@ -136,13 +136,13 @@ Visualization Manager:
       Color: 235; 45; 45
       Decay Time: 0
     # Что Nav2 считает занятым. Глобальный костмап показывает карту с
-    # раздуванием, и по нему сразу видно, осталось ли роботу куда ехать:
-    # корпус 1.22 x 0.90 м, и раздувание 0.46 м съедает много.
+    # раздуванием, и по нему сразу видно, осталось ли роботу куда ехать.
+    # Топик от ext_cam_map: тот же костмап, но неизвестные клетки прозрачны.
     - Class: rviz_default_plugins/Map
       Name: Костмап Nav2
-      Enabled: false
+      Enabled: true
       Topic:
-        Value: /global_costmap/costmap
+        Value: /costmap_view
         Depth: 1
         Durability Policy: Transient Local
         Reliability Policy: Reliable
@@ -150,9 +150,17 @@ Visualization Manager:
       Alpha: 0.5
     # Внешняя камера. Топиков нет, пока запуск идёт без ext_cam:=true —
     # слои просто остаются пустыми и ничему не мешают.
-    - Class: rviz_default_plugins/Map
-      Name: Граница площадки (внешняя камера)
+    - Class: rviz_default_plugins/Marker
+      Name: Стенки (внешняя камера)
       Enabled: true
+      Topic:
+        Value: /ext_cam/walls
+        Depth: 1
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/Map
+      Name: Граница площадки, заливка (внешняя камера)
+      Enabled: false
       Topic:
         Value: /ext_cam/grid
         Depth: 1

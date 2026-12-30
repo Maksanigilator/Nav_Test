@@ -127,6 +127,10 @@ PROFILE_TOP_Z = 0.6147
 
 # Собираем описание для железа (ставится ключом --no-sim).
 NO_SIM = False
+
+# Доска внешней камеры: x, y, z от base_footprint и курс в радианах. Пока не
+# задана ключами, кадра board_link в описании нет.
+BOARD = None
 # D435: глубина 87x58°, 848x480. Горизонтальный угол задаём, вертикальный
 # Gazebo выводит из соотношения сторон: 2*atan(tan(87/2)*480/848) = 56.5°.
 #
@@ -226,8 +230,17 @@ def main():
                     help='вынос камеры вперёд от ПЕРЕДНЕЙ ГРАНИ профиля крыши, м')
     ap.add_argument('--cam-up', type=float, default=None,
                     help='подъём камеры над ВЕРХНЕЙ ПЛОСКОСТЬЮ профиля крыши, м')
+    ap.add_argument('--cam-left', type=float, default=None,
+                    help='сдвиг camera_link влево от оси робота, м. Это левый '
+                         'ИК-объектив, а не середина корпуса: от него драйвер '
+                         'реалсенса считает глубину')
     ap.add_argument('--cam-pitch', type=float, default=None,
                     help='наклон камеры вниз, градусы')
+    ap.add_argument('--board', type=float, nargs=4, default=None,
+                    metavar=('X', 'Y', 'Z', 'YAW'),
+                    help='центр напечатанной сетки доски внешней камеры: '
+                         'вперёд и влево от центра робота, высота рисунка над '
+                         'полом, м; YAW — курс оси X доски, градусы')
     ap.add_argument('--no-sim', action='store_true',
                     help='описание для ЖЕЛЕЗА: без блоков Gazebo, без '
                          'ros2_control и без оптического кадра камеры')
@@ -239,8 +252,12 @@ def main():
     args = ap.parse_args()
 
     # Пересчёт замеров с железа в систему base_link.
-    global CAM_MOUNT_XYZ, CAM_ARM, CAM_PITCH, NO_SIM
+    global CAM_MOUNT_XYZ, CAM_ARM, CAM_PITCH, NO_SIM, BOARD
     NO_SIM = args.no_sim
+    if args.board is not None:
+        BOARD = (*args.board[:3], math.radians(args.board[3]))
+    if args.cam_left is not None:
+        CAM_MOUNT_XYZ = (CAM_MOUNT_XYZ[0], args.cam_left, CAM_MOUNT_XYZ[2])
     if args.cam_forward is not None:
         CAM_ARM = args.cam_forward
         CAM_MOUNT_XYZ = (PROFILE_FRONT_X, CAM_MOUNT_XYZ[1], CAM_MOUNT_XYZ[2])
@@ -480,6 +497,20 @@ def main():
     A('    <parent link="camera_mount_link"/><child link="camera_link"/>')
     A(f'    <origin rpy="0 {CAM_PITCH:.6f} 0"/>')
     A('  </joint>')
+    if BOARD is not None:
+        A('')
+        A('  <!-- Доска внешней камеры. Оси как у приложения камеры: начало в')
+        A('       центре напечатанной сетки, X вдоль рядов, Y к верху печати. -->')
+        A('  <link name="board_link">')
+        A('    <visual><origin xyz="0 0 -0.005"/>')
+        A('      <geometry><box size="0.18 0.18 0.01"/></geometry>')
+        A('      <material name="roller"/></visual>')
+        A('  </link>')
+        A('  <joint name="board_joint" type="fixed">')
+        A('    <parent link="base_footprint"/><child link="board_link"/>')
+        A(f'    <origin xyz="{BOARD[0]:.4f} {BOARD[1]:.4f} {BOARD[2]:.4f}"'
+          f' rpy="0 0 {BOARD[3]:.6f}"/>')
+        A('  </joint>')
     # Оптический кадр печатаем ТОЛЬКО для симулятора. На железе всё
     # дерево кадров камеры ведёт драйвер реалсенса, и второй источник того
     # же преобразования заставил бы TF дёргаться между ними. Там мы

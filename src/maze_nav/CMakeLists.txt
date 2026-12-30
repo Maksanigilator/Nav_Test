@@ -34,6 +34,9 @@ install(PROGRAMS
   scripts/ext_cam_anchor.py
   scripts/ext_cam_grid.py
   scripts/ext_cam_tracks.py
+  scripts/ext_cam_plot.py
+  scripts/ext_cam_map.py
+  scripts/ext_cam_step.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
